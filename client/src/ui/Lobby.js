@@ -22,7 +22,9 @@ export class Lobby {
       const name = document.createElement("strong");
       name.textContent = player.name;
       const status = document.createElement("small");
-      status.textContent = player.id === room.hostId ? "Host" : "Ready";
+      status.textContent = !player.connected
+        ? "Reconnecting"
+        : player.id === room.hostId ? "Host" : "Ready";
       if (player.id === localId) status.textContent += " · You";
       row.append(swatch, name, status);
       this.players.append(row);

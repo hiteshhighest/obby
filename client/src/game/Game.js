@@ -163,17 +163,61 @@ export class Game {
     this.mode = "race";
     this.setDifficulty(data.difficulty);
     this.checkpoints.reset();
-    this.hud.show(this.playerName, this.localId);
     const self = data.players.find((player) => player.id === this.localId);
+    if (self) this.setLocalPlayer(self);
+    this.hud.show(this.playerName, this.localId);
     this.setPosition(self?.position ?? { x: 0, y: 0.86, z: 0 });
+    if (self?.airborne) {
+      this.grounded = false;
+      this.verticalVelocity = -0.5;
+    }
+    this.checkpoints.current = self?.checkpoint ?? 0;
+    this.hud.setCheckpoint(this.checkpoints.label);
     for (const remote of this.remotes.values()) remote.destroy();
     this.remotes.clear();
     for (const player of data.players) {
       if (player.id !== this.localId) this.remotes.set(player.id, new RemotePlayer(this.scene, player));
     }
-    this.raceStartedAt = Date.now();
-    this.lastRaceBoard = [{ id: this.localId, name: this.playerName, color: this.playerColor, progress: 0 }];
+    this.raceStartedAt = data.startedAt ?? Date.now();
+    this.lastRaceBoard = data.leaderboard ?? [{
+      id: this.localId,
+      name: this.playerName,
+      color: this.playerColor,
+      progress: self?.progress ?? 0,
+    }];
     this.hud.updateLeaderboard(this.lastRaceBoard);
+    if (self?.finished) {
+      this.mode = "finished";
+      this.hud.showResults(this.lastRaceBoard);
+    }
+  }
+
+  syncRoomPlayers(room) {
+    if (!["race", "paused", "finished"].includes(this.mode)) return;
+    const players = new Map(room.players.map((player) => [player.id, player]));
+    for (const [id, remote] of this.remotes) {
+      if (!players.has(id)) {
+        remote.destroy();
+        this.remotes.delete(id);
+      }
+    }
+    for (const player of players.values()) {
+      if (player.id === this.localId) continue;
+      if (!this.remotes.has(player.id)) {
+        this.remotes.set(player.id, new RemotePlayer(this.scene, player));
+      }
+    }
+  }
+
+  onPlayerResumed({ previousId, player }) {
+    const remote = this.remotes.get(previousId);
+    if (remote) {
+      remote.destroy();
+      this.remotes.delete(previousId);
+    }
+    if (player.id !== this.localId) {
+      this.remotes.set(player.id, new RemotePlayer(this.scene, player));
+    }
   }
 
   applyRemoteState(state) {

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "functions": {
+    "api/socket-io.js": {
+      "maxDuration": 300
+    }
+  }
+}
