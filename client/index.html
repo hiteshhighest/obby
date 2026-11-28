@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#b9e8f3" />
+    <meta name="description" content="Race your friends across a floating island obstacle course in SkyRush 3D." />
+    <title>SkyRush 3D — race above the clouds</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <main id="app">
+      <div id="game-root" aria-label="SkyRush 3D game world"></div>
+      <div class="sky-wash" aria-hidden="true"></div>
+
+      <section id="main-menu" class="screen menu-screen">
+        <div class="menu-top">
+          <a class="brand" href="#" aria-label="SkyRush 3D home"><span class="brand-mark">S</span><span>SkyRush <b>3D</b></span></a>
+          <div class="menu-links">
+            <button class="quiet-button" data-open="how-panel">How to play <span>↗</span></button>
+            <button class="quiet-button" data-open="settings-panel">Settings</button>
+          </div>
+        </div>
+        <div class="menu-copy">
+          <div class="eyebrow"><span class="live-dot"></span> A little friendly competition</div>
+          <h1>Race above<br />the <em>clouds.</em></h1>
+          <p>One floating island. A lot of questionable jumps.<br class="desktop-break" /> Bring your friends and make it to the flag.</p>
+        </div>
+        <div class="menu-actions">
+          <label class="name-field"><span>Your name</span><input id="player-name" maxlength="18" value="Sky Runner" autocomplete="nickname" /></label>
+          <div class="action-row">
+            <button id="create-room" class="primary-button">Create a room <span>↗</span></button>
+            <button id="open-join" class="secondary-button">Join with code</button>
+          </div>
+          <label class="difficulty-picker"><span>Course difficulty</span><select id="difficulty-mode"><option value="easy">Easy</option><option value="moderate" selected>Moderate</option><option value="hard">Hard</option></select></label>
+          <div class="menu-foot"><span>Up to 8 players</span><span class="foot-rule"></span><span>Best played with a friend</span></div>
+        </div>
+        <div class="menu-side-note">A SKY-HIGH TIME TRIAL</div>
+        <div class="menu-bottom"><span>WASD to move · Space to jump</span></div>
+      </section>
+
+      <section id="join-panel" class="dialog-screen hidden" aria-labelledby="join-title">
+        <div class="dialog-card">
+          <button class="dialog-close" data-close aria-label="Close">×</button>
+          <span class="dialog-kicker">Find your flight</span>
+          <h2 id="join-title">Join a room</h2>
+          <p>Enter the four-letter code your host shared with you.</p>
+          <label class="code-field"><span>Room code</span><input id="room-code" maxlength="4" placeholder="ABCD" autocomplete="off" /></label>
+          <button id="join-room" class="primary-button full-button">Join the race <span>↗</span></button>
+        </div>
+      </section>
+
+      <section id="how-panel" class="dialog-screen hidden" aria-labelledby="how-title">
+        <div class="dialog-card">
+          <button class="dialog-close" data-close aria-label="Close">×</button>
+          <span class="dialog-kicker">The short version</span>
+          <h2 id="how-title">Keep your feet up.</h2>
+          <p>Run the sky course, tag each beacon, and reach the finish flag before your friends do.</p>
+          <div class="key-guide"><span><kbd>A</kbd><kbd>D</kbd></span><b>Move left / right</b></div>
+          <div class="key-guide"><span><kbd>W</kbd><kbd>S</kbd></span><b>Move forward / back</b></div>
+          <div class="key-guide"><span><kbd>Space</kbd></span><b>Jump</b></div>
+          <div class="key-guide"><span><kbd>Mouse</kbd></span><b>Look around</b></div>
+          <div class="key-guide"><span><kbd>Esc</kbd></span><b>Pause</b></div>
+          <button class="primary-button full-button" data-close>Got it</button>
+        </div>
+      </section>
+
+      <section id="settings-panel" class="dialog-screen hidden" aria-labelledby="settings-title">
+        <div class="dialog-card">
+          <button class="dialog-close" data-close aria-label="Close">×</button>
+          <span class="dialog-kicker">Set up your run</span>
+          <h2 id="settings-title">Settings</h2>
+          <label class="setting-row"><span>Look sensitivity</span><input id="sensitivity" type="range" min="0.5" max="2" step="0.1" value="1" /></label>
+          <label class="setting-row"><span>Field of view</span><select id="field-of-view"><option value="48">Narrow</option><option value="54" selected>Balanced</option><option value="64">Wide</option><option value="72">Extra wide</option></select></label>
+          <label class="setting-row"><span>Invert vertical look</span><input id="invert-look" type="checkbox" /></label>
+          <label class="setting-row"><span>Camera bob</span><input id="camera-shake" type="checkbox" checked /></label>
+          <button class="primary-button full-button" data-close>Save settings</button>
+        </div>
+      </section>
+
+      <section id="lobby-screen" class="screen lobby-screen hidden" aria-label="Multiplayer lobby">
+        <div class="lobby-card">
+          <div class="lobby-heading"><div><span class="dialog-kicker">Your flight crew</span><h2>Room <strong id="lobby-code">----</strong></h2></div><button id="leave-lobby" class="quiet-button">Leave room</button></div>
+          <p class="lobby-intro"><span id="lobby-difficulty">Moderate</span> course · Share the code to bring your crew along.</p>
+          <div id="lobby-players" class="lobby-players"></div>
+          <div id="lobby-notice" class="lobby-notice">Waiting for your crew…</div>
+          <button id="start-race" class="primary-button full-button">Start the race <span>↗</span></button>
+          <p class="lobby-hint">The host starts when everyone is ready.</p>
+        </div>
+      </section>
+
+      <section id="game-hud" class="game-hud hidden" aria-label="Race information">
+        <div class="hud-top">
+          <div class="hud-panel player-panel"><span class="hud-caption">RUNNER · <span id="hud-difficulty">MODERATE</span></span><strong id="hud-name">Sky Runner</strong><span id="hud-checkpoint">Starting island</span></div>
+          <div class="race-clock"><span id="race-label">GET READY</span><strong id="race-time">3</strong></div>
+          <div class="hud-panel standings-panel"><div class="standings-title"><span>IN THE AIR</span><strong id="player-count">1</strong></div><div id="leaderboard"></div></div>
+        </div>
+        <div id="hud-toast" class="hud-toast hidden"></div>
+        <div class="controls-hint"><span><kbd>A</kbd><kbd>D</kbd> Left / right</span><span><kbd>W</kbd><kbd>S</kbd> Forward / back</span><span><kbd>Space</kbd> Jump</span><span><kbd>Mouse</kbd> Look</span></div>
+        <button id="pause-button" class="pause-button" aria-label="Pause game">Ⅱ</button>
+      </section>
+
+      <section id="pause-panel" class="dialog-screen hidden" aria-labelledby="pause-title">
+        <div class="dialog-card compact-dialog">
+          <span class="dialog-kicker">Take a breather</span><h2 id="pause-title">Race paused</h2>
+          <button id="resume-game" class="primary-button full-button">Back to the course</button>
+          <button id="return-lobby" class="secondary-button full-button">Return to room</button>
+        </div>
+      </section>
+
+      <section id="result-panel" class="dialog-screen hidden" aria-labelledby="result-title">
+        <div class="dialog-card compact-dialog">
+          <span class="dialog-kicker" id="result-kicker">Flag reached</span><h2 id="result-title">What a run.</h2>
+          <p id="result-copy">Your finish time is on the board.</p>
+          <div id="result-standings" class="result-standings"></div>
+          <button id="result-lobby" class="primary-button full-button">Back to the room</button>
+        </div>
+      </section>
+
+      <div id="connection-toast" class="connection-toast hidden" role="status"></div>
+      <div id="loading-screen" class="loading-screen"><span class="brand-mark">S</span><p>Setting up your starting island…</p></div>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
