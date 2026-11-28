@@ -7,6 +7,7 @@ import Redis from "ioredis";
 import { createAdapter } from "@socket.io/redis-adapter";
 import { RoomManager, RoomManagerError } from "./rooms/RoomManager.js";
 import { RedisRoomStore } from "./rooms/RoomStore.js";
+import { hashReconnectCredential, issueReconnectCredential } from "./rooms/reconnectCredentials.js";
 import { GameManager } from "./game/GameManager.js";
 
 const allowedOrigins = (process.env.CLIENT_ORIGIN || "")
@@ -41,6 +42,7 @@ const rooms = new RoomManager({
   ...(redis ? { store: new RedisRoomStore(redis) } : {}),
 });
 const game = new GameManager();
+const countdownTimers = new Map();
 
 app.use(cors({ origin: allowedOrigins.length ? allowedOrigins : true }));
 app.get(
@@ -102,67 +104,130 @@ async function removePlayer(socket, announce = true) {
   broadcastLeaderboard(removed.room);
 }
 
-async function startCountdown(code) {
-  let count = 3;
-  io.to(code).emit("race:countdown", count);
-
-  const tick = async () => {
-    count -= 1;
-    if (count > 0) {
-      io.to(code).emit("race:countdown", count);
-      setTimeout(() => {
-        void tick().catch((error) => console.error("Race countdown failed:", error));
-      }, 1000);
-      return;
+async function broadcastExpiredPlayers() {
+  const expiredRooms = await rooms.expireDisconnected();
+  for (const { room, players } of expiredRooms) {
+    if (!room) continue;
+    for (const player of players) {
+      io.to(room.code).emit("room:notice", `${player.name} did not reconnect and left the room.`);
     }
+    broadcastRoom(room);
+    broadcastLeaderboard(room);
+  }
+}
 
-    const startedAt = Date.now();
-    const updated = await rooms.mutate(code, (room) => {
-      if (room.status !== "countdown") return { changed: false };
-      game.start(room, startedAt);
-      return { value: true };
-    });
-    if (!updated?.value) return;
+async function markDisconnected(socket) {
+  const code = socket.data.roomCode;
+  socket.data.roomCode = null;
+  const disconnected = await rooms.markDisconnected(socket.id, code);
+  if (!disconnected) return;
+  if (disconnected.expired.length) await broadcastExpiredPlayers();
+  io.to(code).emit("room:notice", `${disconnected.player.name} lost connection. They have 30 seconds to return.`);
+  broadcastRoom(disconnected.room);
+}
 
-    const room = updated.room;
-    io.to(code).emit("race:countdown", "go");
-    io.to(code).emit("race:start", {
-      startedAt,
-      difficulty: room.difficulty,
-      players: [...room.players.values()].map(({ id, name, color, position }) => ({
-        id,
-        name,
-        color,
-        position,
-      })),
-    });
-    broadcastLeaderboard(room, startedAt);
-    setTimeout(() => {
-      void rooms.get(code)
-        .then((currentRoom) => {
-          if (currentRoom?.status === "racing") broadcastRoom(currentRoom);
-        })
-        .catch((error) => console.error("Could not publish race state:", error));
-    }, 3200);
-  };
+async function advanceCountdown(code) {
+  const now = Date.now();
+  const updated = await rooms.mutate(code, (room) => {
+    const step = game.advanceCountdown(room, now);
+    return step ? { value: step } : { changed: false };
+  }, now);
+  const room = updated?.room;
+  const step = updated?.value;
+  if (!room || !step) return room;
 
+  if (step.type === "tick") {
+    io.to(code).emit("race:countdown", step.count);
+    return room;
+  }
+
+  io.to(code).emit("race:countdown", "go");
+  io.to(code).emit("race:start", {
+    startedAt: step.startedAt,
+    difficulty: room.difficulty,
+    players: [...room.players.values()].map(({ id, name, color, position }) => ({
+      id,
+      name,
+      color,
+      position,
+    })),
+  });
+  broadcastLeaderboard(room, step.startedAt);
   setTimeout(() => {
-    void tick().catch((error) => console.error("Race countdown failed:", error));
-  }, 1000);
+    void rooms.get(code)
+      .then((currentRoom) => {
+        if (currentRoom?.status === "racing") broadcastRoom(currentRoom);
+      })
+      .catch((error) => console.error("Could not publish race state:", error));
+  }, 3200);
+  return room;
+}
+
+function scheduleCountdown(code, delay = 0) {
+  if (countdownTimers.has(code)) return;
+  const timer = setTimeout(() => {
+    countdownTimers.delete(code);
+    void advanceCountdown(code)
+      .then((room) => {
+        if (room?.status === "countdown") {
+          const nextDelay = Math.min(1000, Math.max(50, room.countdownEndsAt - Date.now()));
+          scheduleCountdown(code, nextDelay);
+        }
+      })
+      .catch((error) => {
+        console.error("Race countdown failed:", error);
+        scheduleCountdown(code, 1000);
+      });
+  }, delay);
+  countdownTimers.set(code, timer);
+}
+
+async function startCountdown(code) {
+  if (countdownTimers.has(code)) return;
+  const room = await advanceCountdown(code);
+  if (room?.status === "countdown") {
+    const nextDelay = Math.min(1000, Math.max(50, room.countdownEndsAt - Date.now()));
+    scheduleCountdown(code, nextDelay);
+  }
+}
+
+async function recoverCountdown(code) {
+  if (!code || countdownTimers.has(code)) return;
+  const room = await rooms.get(code);
+  if (room?.status === "countdown") await startCountdown(code);
 }
 
 io.on("connection", (socket) => {
+  void broadcastExpiredPlayers().catch((error) => {
+    console.error("Could not expire disconnected players:", error);
+  });
+
+  socket.on("room:heartbeat", () => {
+    void guard(socket, undefined, async () => {
+      await rooms.heartbeat(socket.id, socket.data.roomCode);
+      await broadcastExpiredPlayers();
+      await recoverCountdown(socket.data.roomCode);
+    });
+  });
+
   socket.on("room:create", (data, callback) => {
     void guard(socket, callback, async () => {
       if (socket.data.roomCode) {
         acknowledge(callback, { ok: false, error: "Leave your current room before creating another." });
         return;
       }
-      const room = await rooms.create(socket.id, data?.name, data?.difficulty);
+      await broadcastExpiredPlayers();
+      const credential = issueReconnectCredential();
+      const room = await rooms.create(socket.id, data?.name, data?.difficulty, credential.tokenHash);
       socket.data.roomCode = room.code;
       await socket.join(room.code);
       broadcastRoom(room);
-      acknowledge(callback, { ok: true, room: rooms.publicState(room), playerId: socket.id });
+      acknowledge(callback, {
+        ok: true,
+        room: rooms.publicState(room),
+        playerId: socket.id,
+        reconnectToken: credential.token,
+      });
     });
   });
 
@@ -172,9 +237,11 @@ io.on("connection", (socket) => {
         acknowledge(callback, { ok: false, error: "Leave your current room before joining another." });
         return;
       }
+      await broadcastExpiredPlayers();
+      const credential = issueReconnectCredential();
       let room;
       try {
-        room = await rooms.join(data?.code, socket.id, data?.name);
+        room = await rooms.join(data?.code, socket.id, data?.name, credential.tokenHash);
       } catch (error) {
         if (error instanceof RoomManagerError) {
           acknowledge(callback, { ok: false, error: error.message });
@@ -186,7 +253,107 @@ io.on("connection", (socket) => {
       await socket.join(room.code);
       socket.to(room.code).emit("room:notice", `${room.players.get(socket.id).name} joined the room.`);
       broadcastRoom(room);
-      acknowledge(callback, { ok: true, room: rooms.publicState(room), playerId: socket.id });
+      acknowledge(callback, {
+        ok: true,
+        room: rooms.publicState(room),
+        playerId: socket.id,
+        reconnectToken: credential.token,
+      });
+    });
+  });
+
+  socket.on("session:resume", (data, callback) => {
+    void guard(socket, callback, async () => {
+      if (socket.data.roomCode) {
+        acknowledge(callback, { ok: false, error: "This connection is already in a room." });
+        return;
+      }
+      const tokenHash = hashReconnectCredential(data?.token);
+      if (!tokenHash) {
+        acknowledge(callback, {
+          ok: false,
+          expired: true,
+          error: "This reconnect link is no longer valid. Rejoin the room.",
+        });
+        return;
+      }
+      const credential = issueReconnectCredential();
+      let resumed;
+      try {
+        resumed = await rooms.resume(tokenHash, socket.id, credential.tokenHash);
+      } catch (error) {
+        if (error instanceof RoomManagerError) {
+          acknowledge(callback, { ok: false, expired: true, error: error.message });
+          return;
+        }
+        throw error;
+      }
+      if (resumed.expired) {
+        acknowledge(callback, {
+          ok: false,
+          expired: true,
+          error: "Your reconnect window has expired. Rejoin the room.",
+        });
+        if (resumed.room) {
+          broadcastRoom(resumed.room);
+          broadcastLeaderboard(resumed.room);
+        }
+        return;
+      }
+
+      const { room, player, previousId } = resumed;
+      socket.data.roomCode = room.code;
+      if (previousId !== socket.id) io.in(previousId).disconnectSockets(true);
+      await socket.join(room.code);
+      const race = ["racing", "ended"].includes(room.status)
+        ? {
+          status: room.status,
+          startedAt: room.startedAt,
+          difficulty: room.difficulty,
+          players: [...room.players.values()].map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            color: entry.color,
+            position: entry.position,
+            checkpoint: entry.checkpoint,
+            progress: entry.progress,
+            finished: entry.finished,
+            finishTime: entry.finishTime,
+            airborne: entry.airborne,
+          })),
+          leaderboard: game.leaderboard(room),
+        }
+        : null;
+      acknowledge(callback, {
+        ok: true,
+        room: rooms.publicState(room),
+        playerId: socket.id,
+        reconnectToken: credential.token,
+        race,
+        countdown: room.status === "countdown"
+          ? Math.max(1, Math.ceil(((room.countdownEndsAt ?? Date.now()) - Date.now()) / 1000))
+          : null,
+      });
+      socket.to(room.code).emit("game:player-resumed", {
+        previousId,
+        player: {
+          id: player.id,
+          name: player.name,
+          color: player.color,
+          position: player.position,
+          airborne: player.airborne,
+          checkpoint: player.checkpoint,
+          finished: player.finished,
+        },
+      });
+      socket.to(room.code).emit("room:notice", `${player.name} reconnected.`);
+      broadcastRoom(room);
+      broadcastLeaderboard(room);
+      if (room.status === "countdown") {
+        void startCountdown(room.code).catch((error) => {
+          console.error("Could not resume race countdown:", error);
+        });
+      }
     });
   });
 
@@ -225,7 +392,9 @@ io.on("connection", (socket) => {
         return;
       }
       broadcastRoom(updated.room);
-      void startCountdown(code).catch((error) => console.error("Could not start countdown:", error));
+      void startCountdown(code).catch((error) => {
+        console.error("Could not start countdown:", error);
+      });
       acknowledge(callback, { ok: true });
     });
   });
@@ -339,7 +508,9 @@ io.on("connection", (socket) => {
   });
 
   socket.on("disconnect", () => {
-    void removePlayer(socket).catch((error) => console.error("Could not remove disconnected player:", error));
+    void markDisconnected(socket).catch((error) => {
+      console.error("Could not preserve disconnected player:", error);
+    });
   });
 });
 

@@ -60,7 +60,19 @@ Open **Settings** from the main menu to choose Easy, Moderate, or Hard, adjust m
 
 ## Multiplayer and validation
 
-Rooms hold up to eight connected players. The server owns room membership, host permissions, race countdowns, checkpoint advancement, fall respawns, finish eligibility, and race times. Client position updates are checked for finite coordinates, world bounds, and plausible movement before they are relayed or used to advance a checkpoint or finish. Remote runners are interpolated between accepted updates. A finished player can return to the room while other racers finish.
+Rooms hold up to eight connected players. The server owns room membership, host permissions, race countdowns, checkpoint advancement, fall respawns, finish eligibility, and race times. Countdown deadlines and the last published count are persisted with room state, so a reconnecting server instance resumes from the remaining time; an atomic room update ensures only one instance transitions the race to started. Client position updates are checked for finite coordinates, world bounds, and plausible movement before they are relayed or used to advance a checkpoint or finish. Remote runners are interpolated between accepted updates. A finished player can return to the room while other racers finish.
+
+## Reconnecting to a room
+
+Each player receives a random reconnect credential; the server stores only its SHA-256 hash. If a socket drops, the player remains in the room for 30 seconds. The client automatically presents its credential when Socket.IO reconnects, and the server rotates the credential on successful resume. Position, checkpoint, finish status, host role, race timer, and room membership are restored from the authoritative room state. Expired players are removed and host status is transferred if needed.
+
+To test locally, start the server and client as described above, then:
+
+1. Open two browser sessions, create a room in one, join from the other, and start the race.
+2. Move the first player to a checkpoint and note the position and timer.
+3. Use the browser's Network panel to switch that session offline, then back online within 30 seconds. It should rejoin the same room and restore the race state.
+4. Repeat while offline for more than 30 seconds. The player should be removed; if they were the host, host status should transfer to a connected player.
+5. Run `npm test` from both `server` and `client` to verify automated coverage.
 
 ## Verify
 
@@ -100,4 +112,4 @@ Add these variables to the backend's Production and Preview environments, and co
 
 For local development, `server/.env.example` leaves `REDIS_URL` blank and uses the in-memory room store. This is suitable for a single local backend process, not for multi-instance testing.
 
-**Reconnect limitation:** Vercel closes WebSockets when their function reaches its configured maximum duration. Player reconnect/resume is intentionally not implemented yet, so a dropped connection currently removes that player from the room. Add reconnect credentials, a disconnect grace period, and state restoration before relying on long-running production races.
+Vercel closes WebSockets when their function reaches its configured maximum duration. With Redis configured, the reconnect credential index, disconnected-player deadlines, and room/race state are shared across function instances, so a reconnect can resume through another instance.

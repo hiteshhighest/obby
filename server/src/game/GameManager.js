@@ -18,8 +18,11 @@ function distanceXZ(a, b) {
 export class GameManager {
   prepare(room, now = Date.now()) {
     room.startedAt = null;
+    room.countdownEndsAt = now + 3000;
+    room.countdownValue = null;
     room.status = "countdown";
     for (const player of room.players.values()) {
+      player.lastSeenAt = now;
       player.position = { ...CHECKPOINTS[0] };
       player.checkpoint = 0;
       player.progress = 0;
@@ -35,10 +38,25 @@ export class GameManager {
   start(room, now = Date.now()) {
     room.status = "racing";
     room.startedAt = now;
+    room.countdownEndsAt = null;
+    room.countdownValue = null;
     for (const player of room.players.values()) {
       player.lastAcceptedAt = now;
       player.lastAcceptedPosition = { ...player.position };
     }
+  }
+
+  advanceCountdown(room, now = Date.now()) {
+    if (room.status !== "countdown" || !Number.isFinite(room.countdownEndsAt)) return null;
+    const count = Math.ceil((room.countdownEndsAt - now) / 1000);
+    if (count > 0) {
+      if (room.countdownValue === count) return null;
+      room.countdownValue = count;
+      return { type: "tick", count };
+    }
+
+    this.start(room, now);
+    return { type: "started", startedAt: now };
   }
 
   acceptPosition(room, player, input, now = Date.now()) {
@@ -55,6 +73,7 @@ export class GameManager {
     if (Math.abs(y - player.lastAcceptedPosition.y) > 30 * elapsed + 1.3) return { accepted: false };
 
     player.position = next;
+    player.lastSeenAt = now;
     player.lastAcceptedPosition = next;
     player.lastAcceptedAt = now;
     player.airborne = Boolean(input.airborne);
@@ -108,6 +127,7 @@ export class GameManager {
         checkpoint: player.checkpoint,
         finished: player.finished,
         finishTime: player.finishTime,
+        connected: player.connected,
         elapsed: player.finished ? player.finishTime : elapsed,
       }))
       .sort((a, b) => {

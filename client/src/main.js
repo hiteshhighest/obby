@@ -26,15 +26,38 @@ network = new Network({
   onError: (message) => showNotice(message),
   onDisconnect: (reason) => {
     if (currentRoom && reason !== "io client disconnect") {
-      showNotice("Connection to the race server was lost. Rejoin to keep racing.");
-      game.returnToLobby();
-      menu.showMain();
+      showNotice("Connection lost. Trying to restore your room...");
     }
   },
   onRoomState: (room) => {
     currentRoom = room;
     game.setDifficulty(room.difficulty);
+    game.syncRoomPlayers(room);
     lobby.render(room, network.socket.id);
+  },
+  onPlayerResumed: (data) => game.onPlayerResumed(data),
+  onSessionResumed: (response) => {
+    void game.ready.then(() => {
+      currentRoom = response.room;
+      game.setDifficulty(response.room.difficulty);
+      lobby.render(response.room, response.playerId);
+      if (response.race) {
+        game.beginRace(response.race);
+        menu.showGame();
+      } else {
+        const player = response.room.players.find((entry) => entry.id === response.playerId);
+        game.enterLobby(player);
+        menu.showLobby();
+        if (response.countdown) game.showCountdown(response.countdown);
+      }
+      showNotice("Your room and race progress have been restored.");
+    }).catch((error) => handleError(error));
+  },
+  onResumeExpired: (message) => {
+    currentRoom = null;
+    game.returnToLobby();
+    menu.showMain();
+    showNotice(message ?? "Your reconnect window expired. Join a room to play again.");
   },
   onNotice: (message) => {
     document.querySelector("#lobby-notice").textContent = message;
