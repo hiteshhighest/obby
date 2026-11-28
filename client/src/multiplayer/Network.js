@@ -5,9 +5,15 @@ const serverUrl = import.meta.env.VITE_SERVER_URL || window.location.origin;
 export class Network {
   constructor(handlers) {
     this.handlers = handlers;
-    this.socket = io(serverUrl, { autoConnect: false, transports: ["websocket", "polling"], timeout: 8000 });
+    this.socket = io(serverUrl, {
+      autoConnect: false,
+      path: "/api/socket-io/socket.io",
+      transports: ["websocket"],
+      timeout: 8000,
+    });
     this.socket.on("connect_error", (error) => handlers.onError?.(`Could not connect to the race server: ${error.message}`));
     this.socket.on("disconnect", (reason) => handlers.onDisconnect?.(reason));
+    this.socket.on("server:error", (error) => handlers.onError?.(error.message ?? "The race server reported an error."));
     this.socket.on("room:state", (room) => handlers.onRoomState?.(room));
     this.socket.on("room:notice", (notice) => handlers.onNotice?.(notice));
     this.socket.on("game:state", (state) => handlers.onPlayerState?.(state));

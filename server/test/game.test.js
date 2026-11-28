@@ -1,24 +1,68 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { RoomManager, sanitizeName } from "../src/rooms/RoomManager.js";
+import { MemoryRoomStore } from "../src/rooms/RoomStore.js";
 import { GameManager } from "../src/game/GameManager.js";
 
-test("room codes are unique, names are sanitized, and lobbies cap at eight", () => {
+test("room codes are unique, names are sanitized, and lobbies cap at eight", async () => {
   const rooms = new RoomManager();
-  const first = rooms.create("host", "  Sky\nRunner  ", "hard");
+  const first = await rooms.create("host", "  Sky\nRunner  ", "hard");
   assert.match(first.code, /^[A-Z2-9]{4}$/);
   assert.equal(first.players.get("host").name, "Sky Runner");
   assert.equal(first.difficulty, "hard");
   assert.equal(rooms.publicState(first).difficulty, "hard");
-  assert.equal(rooms.create("other-host", "Other", "nightmare").difficulty, "moderate");
-  for (let index = 1; index < 8; index += 1) rooms.join(first.code, `guest-${index}`, `Guest ${index}`);
-  assert.throws(() => rooms.join(first.code, "last", "Last"), /full/);
+  assert.equal((await rooms.create("other-host", "Other", "nightmare")).difficulty, "moderate");
+  for (let index = 1; index < 8; index += 1) await rooms.join(first.code, `guest-${index}`, `Guest ${index}`);
+  await assert.rejects(() => rooms.join(first.code, "last", "Last"), /full/);
   assert.equal(sanitizeName("<Pilot>"), "<Pilot>");
 });
 
-test("only bounded, plausible movement advances checkpoints and a validated finish", () => {
+test("separate room managers share state and enforce capacity under concurrent joins", async () => {
+  const store = new MemoryRoomStore();
+  const firstManager = new RoomManager({ store });
+  const secondManager = new RoomManager({ store });
+  const room = await firstManager.create("host", "Host");
+  const joins = await Promise.allSettled(
+    Array.from({ length: 10 }, (_, index) => (
+      (index % 2 ? firstManager : secondManager).join(room.code, `guest-${index}`, `Guest ${index}`)
+    )),
+  );
+
+  assert.equal(joins.filter((result) => result.status === "fulfilled").length, 7);
+  assert.equal(joins.filter((result) => result.status === "rejected").length, 3);
+  assert.equal((await secondManager.get(room.code)).players.size, 8);
+});
+
+test("race mutations persist for other room-manager instances", async () => {
+  const store = new MemoryRoomStore();
+  const roomManagerA = new RoomManager({ store });
+  const roomManagerB = new RoomManager({ store });
+  const game = new GameManager();
+  const room = await roomManagerA.create("racer", "Racer");
+
+  await roomManagerA.mutate(room.code, (currentRoom) => {
+    game.prepare(currentRoom, 1000);
+    return { value: true };
+  });
+  await roomManagerB.mutate(room.code, (currentRoom) => {
+    game.start(currentRoom, 4000);
+    return { value: true };
+  });
+  await roomManagerB.mutate(room.code, (currentRoom) => {
+    const player = currentRoom.players.get("racer");
+    const result = game.acceptPosition(currentRoom, player, { x: 0, y: 0.86, z: 1 }, 4100);
+    return { value: result.accepted };
+  });
+
+  const sharedRoom = await roomManagerA.get(room.code);
+  assert.equal(sharedRoom.status, "racing");
+  assert.equal(sharedRoom.players.get("racer").position.z, 1);
+  assert.equal(sharedRoom.players.get("racer").lastAcceptedAt, 4100);
+});
+
+test("only bounded, plausible movement advances checkpoints and a validated finish", async () => {
   const rooms = new RoomManager();
-  const room = rooms.create("racer", "Racer");
+  const room = await rooms.create("racer", "Racer");
   const manager = new GameManager();
   manager.prepare(room, 1000);
   manager.start(room, 4000);
@@ -34,9 +78,9 @@ test("only bounded, plausible movement advances checkpoints and a validated fini
   assert.equal(manager.acceptPosition(room, player, { x: 0, y: 9, z: 280 }, 16100).accepted, false);
 });
 
-test("finish requires each server-tracked checkpoint and records elapsed time", () => {
+test("finish requires each server-tracked checkpoint and records elapsed time", async () => {
   const rooms = new RoomManager();
-  const room = rooms.create("racer", "Racer");
+  const room = await rooms.create("racer", "Racer");
   const manager = new GameManager();
   manager.prepare(room, 1000);
   manager.start(room, 2000);
@@ -64,9 +108,9 @@ test("finish requires each server-tracked checkpoint and records elapsed time", 
   assert.equal(manager.leaderboard(room)[0].id, "racer");
 });
 
-test("a validated fall respawns at the last server checkpoint", () => {
+test("a validated fall respawns at the last server checkpoint", async () => {
   const rooms = new RoomManager();
-  const room = rooms.create("racer", "Racer");
+  const room = await rooms.create("racer", "Racer");
   const manager = new GameManager();
   manager.prepare(room, 1000);
   manager.start(room, 2000);
@@ -82,22 +126,22 @@ test("a validated fall respawns at the last server checkpoint", () => {
   assert.equal(respawn.checkpointIndex, 2);
 });
 
-test("host transfer and room cleanup happen when a player leaves", () => {
+test("host transfer and room cleanup happen when a player leaves", async () => {
   const rooms = new RoomManager();
-  const room = rooms.create("host", "Host");
-  rooms.join(room.code, "guest", "Guest");
-  assert.equal(rooms.remove("host").state.hostId, "guest");
-  assert.equal(rooms.remove("guest").state, null);
-  assert.equal(rooms.get(room.code), undefined);
+  const room = await rooms.create("host", "Host");
+  await rooms.join(room.code, "guest", "Guest");
+  assert.equal((await rooms.remove("host", room.code)).state.hostId, "guest");
+  assert.equal((await rooms.remove("guest", room.code)).state, null);
+  assert.equal(await rooms.get(room.code), null);
 });
 
-test("rejoining players receive a colour not already used in the room", () => {
+test("rejoining players receive a colour not already used in the room", async () => {
   const rooms = new RoomManager();
-  const room = rooms.create("host", "Host");
-  rooms.join(room.code, "guest-a", "Guest A");
-  rooms.join(room.code, "guest-b", "Guest B");
-  rooms.remove("guest-a");
-  const replacement = rooms.join(room.code, "guest-c", "Guest C");
+  const room = await rooms.create("host", "Host");
+  await rooms.join(room.code, "guest-a", "Guest A");
+  await rooms.join(room.code, "guest-b", "Guest B");
+  await rooms.remove("guest-a", room.code);
+  const replacement = await rooms.join(room.code, "guest-c", "Guest C");
   const colors = [...replacement.players.values()].map((player) => player.color);
   assert.equal(new Set(colors).size, colors.length);
 });

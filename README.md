@@ -24,7 +24,7 @@ npm install
 Copy-Item .env.example .env
 ```
 
-The client uses `VITE_SERVER_URL` to find the Socket.IO server. The server uses `PORT` and `CLIENT_ORIGIN`. The example files work for local development; set the deployed origins in each service's environment instead of using the local values.
+The client uses `VITE_SERVER_URL` to find the Socket.IO server. The server uses `PORT`, `CLIENT_ORIGIN`, and optionally `REDIS_URL`. Without `REDIS_URL`, local development uses in-memory room state; Vercel requires Redis for shared rooms and cross-instance broadcasting.
 
 ## Run locally
 
@@ -83,8 +83,21 @@ cd client
 npm run build
 ```
 
-The server exposes `GET /health` for deployment health checks.
+The local server exposes `GET /health`; on Vercel use `GET /api/socket-io/health`.
 
-## Deploy
+## Deploy to Vercel
 
-Deploy the client as a static Vite site and deploy `server` as a persistent Node.js service that supports WebSockets. Run `npm run build` in `client` and publish `client/dist`. Set the client's `VITE_SERVER_URL` to the public Socket.IO service URL at build time. On the server, set `PORT` and `CLIENT_ORIGIN` to the public client origin (multiple comma-separated origins are accepted). Terminate TLS at the hosting platform or reverse proxy and allow WebSocket upgrades. Run `npm start` in `server`; configure `/health` as the service health check.
+Deploy this repository as two Vercel projects:
+
+1. **Client:** Set the project root to `client`, use the Vite build command `npm run build`, and publish `dist`. Set `VITE_SERVER_URL` to the deployed backend origin before building the client.
+2. **Backend:** Set the project root to `server`. The function at `/api/socket-io` serves Express health checks and Socket.IO at `/api/socket-io/socket.io`. `server/vercel.json` sets a 300-second function duration.
+
+Provision a Redis database through the Vercel Marketplace (for example, Upstash Redis) and add its native Redis connection URL as `REDIS_URL` to the backend project's environment. The Socket.IO Redis adapter uses Redis Pub/Sub for cross-instance broadcasts; the same Redis service stores authoritative room and race state. An HTTP-only Redis REST URL is not sufficient for the adapter—use the provider's `redis://` or `rediss://` connection URL with Pub/Sub support.
+
+Set `CLIENT_ORIGIN` on the backend to the exact deployed client origin (for example, `https://your-game.vercel.app`). Set `VITE_SERVER_URL` on the client to the backend origin (for example, `https://your-game-server.vercel.app`). Rebuild/redeploy the client after changing `VITE_SERVER_URL`, because Vite embeds it at build time. Vercel supplies the function runtime; `PORT` is only used by the local launcher.
+
+Add these variables to the backend's Production and Preview environments, and configure the client origin for each environment (comma-separated exact origins are accepted). Confirm Fluid Compute is enabled for the backend project, as Vercel WebSockets require it. The included function duration is 300 seconds; raising it requires a plan that supports a higher limit and a matching change to `server/vercel.json`.
+
+For local development, `server/.env.example` leaves `REDIS_URL` blank and uses the in-memory room store. This is suitable for a single local backend process, not for multi-instance testing.
+
+**Reconnect limitation:** Vercel closes WebSockets when their function reaches its configured maximum duration. Player reconnect/resume is intentionally not implemented yet, so a dropped connection currently removes that player from the room. Add reconnect credentials, a disconnect grace period, and state restoration before relying on long-running production races.
